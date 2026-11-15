@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # (works on either Python 2 or Python 3)
 
-"ImapFix v3.016 (c) 2013-26 Silas S. Brown.  License: Apache 2"
+"ImapFix v3.017 (c) 2013-26 Silas S. Brown.  License: Apache 2"
 
 # Put your configuration into imapfix_config.py,
 # overriding these options:
@@ -289,6 +289,7 @@ def postpone_LLM_day2extra(): return [""]*7 # ["Mon","Tue","Wed","Thu","Fri","Sa
 postpone_LLM_reply_via_plus_addr = True # set to False if your SMTP cannot support 'plus addressing' i.e. user+1@domain
 postpone_LLM_rm_sig_and_html_from_self = True
 postpone_LLM_context_management = True # try False if a smaller model struggles with it
+postpone_LLM_context_fallback = False # if True, keeps a separate fallback message so context not lost if you forget to reply to the thread but still have calendar events etc
 postpone_LLM_context_cc_file = "" # if set, pathname of file that is OVERWRITTEN EVERY TIME with copy of latest context, in case you want to discuss it with another LLM
 voiceUplPath,voiceUplUrl = "","" # pathname + resulting (non-world-readable) URL to save a copy of the mp3 to work around some mobile clients making you scroll all the way to the bottom of a long conversation (possibly in large print) with no shortcut before you can access the attachments
 
@@ -555,6 +556,8 @@ detect_upload_cgi = False # if True, imapfix can detect if
 # to use it unless you want just anybody sending you files)
 # - don't forget to adjust server settings like client_max_body_size (nginx)
 # to allow uploads more than 1M or whatever your server's default is
+# You can point a graphical browser at the CGI, or use
+# curl -F "file=@path/to/file" https://...
 upload_cgi_auth_word = None # or "word" , use ?w=word to
 # allow files to be placed directly into:
 upload_cgi_area = "/var/www/area"
@@ -1216,27 +1219,6 @@ def archive(foldername, mboxpath, age, spamprobe_action):
     if is_maildir: # (don't del during iteritems)
         for msgID in toDel: del maildir[msgID]
     else: check_ok(imap.expunge())
-
-def fix_archives_written_by_imapfix_v1_308():
-    for f in listdir(archive_path):
-        f = archive_path+os.sep+f
-        if f.endswith(compression_ext): f2 = open_compressed(f[:-len(compression_ext)],'rb')
-        else: f2 = open(f,'rb')
-        r = [] ; changed = False
-        for l in f2:
-          if l.startswith(b"From "):
-            l2 = l.replace(b'<',b'')
-            try: t = email.utils.mktime_tz(email.utils.parsedate_tz(' '.join(S(l2).split()[-6:])))
-            except: t = None
-            if t:
-                l2 = B(' '.join(S(l2).split()[:-6])+' '+time.asctime(time.gmtime(t))+'\r\n')
-                r.append(l2) ; changed = True ; continue
-          r.append(l)
-        if changed:
-          print ("Fixing "+f)
-          if f.endswith(compression_ext): open_compressed(f[:-len(compression_ext)],'wb').write(b''.join(r))
-          else: open(f,'wb').write(b''.join(r))
-        else: print ("No need to fix "+f)
 
 def get_attachments(msg):
     if msg.is_multipart():
@@ -1918,16 +1900,18 @@ def check_todays_dayname():
         do_postponed_foldercheck(time.strftime("%a").lower()) # weekday
         if time.localtime()[2]==1: # 1st of the month
             do_postponed_foldercheck(time.strftime("%b").lower()) # month
+llmName="Diode" # Gemini policy in 3rd-party programs: don't call itself Gemini (or anything similar) or the application, must give it another name.  Hard to find a not-quite-human name not already taken by a prominent "AI" project.  Diode/Filament/Dioptre/Aspheric seemed search clear in August 2026.
 def wrapped_postponed_foldercheck(dayToCheck="today"):
     global context ; context = []
     do_postponed_foldercheck(dayToCheck) # may recurse
     extra = postpone_LLM_day2extra()[time.localtime()[6]]
-    if context or dayToCheck=="today" and extra: # need to call the LLM (TODO: option to call it even when no specific context messages?)
+    if context or dayToCheck=="today" and extra: # need to call the LLM
         context.sort(key=lambda c:len(c))
+        contextNoFallback = [c for c in context if not c.lstrip().startswith("From: fallback context")]
+        if (any("LLM's own notes on " in c for c in contextNoFallback) if postpone_LLM_context_management else contextNoFallback): context = contextNoFallback
         prompt0 = "\n-----\n".join(context)
         trim_prompt0 = "\n-----\n".join(re.sub(".*:\n(\n*>.*(\n|$))+\n*$","",c) for c in context) # removes quoted part if and only if user has not inserted inline replies i.e. quotes all the way to end of message assuming no signature or postpone_LLM_rm_sig_and_html_from_self is True
         del context
-        llmName="Diode" # Gemini policy in 3rd-party programs: don't call itself Gemini (or anything similar) or the application, must give it another name.  Hard to find a not-quite-human name not already taken by a prominent "AI" project.  Diode/Filament/Dioptre/Aspheric seemed search clear in August 2026.
         style = "Answer specific questions; help cope with overload or avoidance by guiding focus to concrete actions; gently but firmly sustain momentum. User may mention limitations but you cannot sense real-time capacity so always provide optional extra tasks that substantially move longer-term goals forward."
         prompt = "Your name is "+llmName+time.strftime(". You are assisting a user of ImapFix, a free+libre server tool to organise IMAP inboxes. You run overnight only. You look at messages the user left for you, and leave a morning check-in, delivered as voice so keep it speech-friendly. Please generate the check-in for %A %d %B. ")+style+" You can ask user to reply to your check-in with progress: you'll see any reply tomorrow night.\n"
         if postpone_LLM_context_management: prompt += "Context management: Please periodically compact the email thread by including one or more notes to yourself anywhere in the output in <note>text here</note> format.  Notes are omitted from voice output, instead added to your next input via the thread.  You can capture pending tasks, completion dates, plan when next to bring up less frequent items or anything else appropriate.  When you write new notes, the system automatically clears (1) any previous \"LLM's own notes\" section and (2) quoted sections from the thread to compact to last interaction only, so ensure you capture anything you still want to keep from both of these in any new notes you write.  This arrangement lets you track long-term goals without needing to infer from a long thread. Be alert to should-do sentiments in messages or user information that lack concrete schedule, and ongoing items in LLM's own notes accidentally recorded without next check-in date; add next date. Old completed items no longer mentioned in the thread are safe to drop.\n"
@@ -1979,7 +1963,7 @@ def wrapped_postponed_foldercheck(dayToCheck="today"):
         msg = email.mime.multipart.MIMEMultipart()
         user,domain = S(smtp_fromAddr).split("@")
         msg["From"]="LLM "+llmName+" <"+user+"@"+domain+">" # must be replyable so use an external from address
-        if postpone_LLM_reply_via_plus_addr: msg["Reply-To"]=user+"+diode@"+domain
+        if postpone_LLM_reply_via_plus_addr: msg["Reply-To"]=user+"+"+llmName.lower()+"@"+domain
         msg["Subject"]="check-in "+postpone_LLM_subject_end
         msg["Date"]=email.utils.formatdate(localtime=True)
         if notes:
@@ -1993,6 +1977,16 @@ def wrapped_postponed_foldercheck(dayToCheck="today"):
         if aMsg: msg.attach(aMsg)
         globalise_charsets(msg)
         save_to(filtered_inbox,myAsString(msg))
+        if postpone_LLM_context_fallback:
+            msg = email.mime.multipart.MIMEMultipart()
+            msg["From"]=llmName+" fallback, "+from_line # also in LLM_check
+            msg["Subject"]="fallback context "+postpone_LLM_subject_end
+            msg["Date"]=email.utils.formatdate(localtime=True)
+            response = "[Fallback context: this message will automatically be deleted if\nyou reply to "+llmName+" in the inbox thread.  Make changes there instead of here.]\n\n" + response
+            msg.attach(email.mime.text.MIMEText(response,"plain","utf-8"))
+            globalise_charsets(msg)
+            tomorrow=time.strftime('%Y-%m-%d',time.localtime(time.time()+24*3600))
+            save_to(('maildir',postponed_maildir+os.sep+tomorrow) if postponed_maildir else tomorrow,myAsString(msg))
 
 def do_postponed_foldercheck(dayToCheck="today"):
     today = isoToday()
@@ -2019,11 +2013,13 @@ def do_postponed_foldercheck(dayToCheck="today"):
         elif Lkeep: subject=subject[:-len(postpone_LLM_subject_keep_end)]
         if L or Lkeep:
             isSelf = msg["From"]==from_line or msg["From"].replace('"','')==S(smtp_fromHeader).replace('"','')
+            isFallback = msg["From"]==llmName+" fallback, "+from_line
             doStrip = isSelf and postpone_LLM_rm_sig_and_html_from_self
             body = S(body_text(msg,doStrip)) # LLM does not currently get to see non-text attachments by default unless these have already been converted (in which case can use up token quota quickly)
             if doStrip: body=body.split("\n-- \n")[0]
-            if voiceUplUrl and isSelf: body=body.replace(voiceUplUrl,"",1) # save putting that in token stream + it might contain credentials
-            context.append("\nFrom: "+("note to self" if isSelf else msg["From"])+("\nSubject: "+subject.strip() if subject.strip() else "")+"\n\n"+body) # Date here is useless because caller just did reDate (could swap but probably still not very useful if no original date stamp inserted)
+            if voiceUplUrl and (isSelf or isFallback): body=body.replace(voiceUplUrl,"",1) # save putting that in token stream + it might contain credentials
+            if isFallback: body=re.sub(r"\[Fallback context[^]]*\]","User has forgotten to reply to this previous "+llmName+" message:",body,count=1,flags=re.DOTALL)
+            context.append("\nFrom: "+("note to self" if isSelf else "fallback context" if isFallback else msg["From"])+("\nSubject: "+subject.strip() if subject.strip() and not isFallback else "")+"\n\n"+body) # Date here is useless because caller just did reDate (could swap but probably still not very useful if no original date stamp inserted)
         return Lkeep or not L
     if postponed_maildir:
         try: maildir = get_maildir(postponed_maildir+os.sep+dayToCheck,False) # don't create if not exist
@@ -2769,7 +2765,6 @@ if __name__ == "__main__":
   elif '--upload' in sys.argv: upload(sys.argv[sys.argv.index('--upload')+1:])
   elif '--once' in sys.argv:
       poll_interval = False ; mainloop()
-  elif '--fix-archives' in sys.argv: fix_archives_written_by_imapfix_v1_308() # TODO: document this? (use if mutt can't read archives written by v1.308, and some earlier versions, TODO: check which version was the first to have the 'writes a malformed envelope-From' problem)
   elif len(sys.argv)>1:
       sys.stderr.write(imapfix_name+": unrecognised command-line argument\n") ; sys.exit(1)
   elif exit_if_other_running and other_running(): sys.stderr.write("Another "+imapfix_name+" already running - exitting\n(Use "+imapfix_name+" --once if you want to force a run now)\n")
