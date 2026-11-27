@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # (works on either Python 2 or Python 3)
 
-"ImapFix v3.017 (c) 2013-26 Silas S. Brown.  License: Apache 2"
+"ImapFix v3.018 (c) 2013-26 Silas S. Brown.  License: Apache 2"
 
 # Put your configuration into imapfix_config.py,
 # overriding these options:
@@ -274,14 +274,16 @@ postponed_maildir = None # or "path/to/maildir", will
 # If you want LLM assistance with your postponed messages,
 # have an API key (gratis tier available), and can ensure
 # what you expose to it is appropriate for their policy,
-postpone_LLM_model = "gemini/gemini-3.8-flash" # LiteLLM format: groq/qwen-2.5-72b-instruct etc also available, + OpenRouter, Cerebras, local ollama (don't need api_base if it can run 'ollama serve' itself) etc
+# you can set this
+postpone_LLM_model = ["gemini/gemini-4-hydrogen","gemini/gemini-3.8-flash","gemini/gemini-3.6-flash","gemini/gemini-3.5-flash-lite"] # string or list (round-robin on retries), LiteLLM format. Gemini handles complex notes but can get overloaded. Less capable: openrouter/openrouter/free, groq free-tier models (check current names, might not be good for voice output), Cerebras, local ollama (don't need api_base if it can run 'ollama serve' itself) etc
 # Last time I checked: Gemini = ~0.25 watt-hours, ~0.03g/CO2 per query; Groq less clear due to "neocloud" space rentals; local depends on your setup
 postpone_LLM_API_key = None # or "key", obtain one from your provider
+postpone_LLM_reasoning_effort = "medium"
 postpone_LLM_voice = "Sulafat" # for MP3 attachment (empty=omit)
 postpone_LLM_voice_instructions = "[Accent: a Chinese speaker with good command of English; tone: warm and encouraging]" # or "" (gemini-2.5-flash-preview-tts defaults to American; "British RP" gets old-style Pathe newsreader, "Standard Southern British English" mixes it with Cockney as if trained on Only Fools And Horses episodes, "West Midlands / Coventry" not like eSpeak but an obvious caricature that also transposes letters in abbreviations, "light German" still a bit caricatured, etc)
 postpone_LLM_voice_model = "gemini/gemini-2.5-flash-preview-tts" # or "openai/tts-1" etc if you've paid; check voice setting when changing
 postpone_LLM_API_voice_key = None # leave at None = same as other API key
-postpone_LLM_retries,postpone_LLM_retryDelay = 20,60
+postpone_LLM_retries,postpone_LLM_retryDelay = 20,60 # (NB Gemini free tier's per-model 20 requests/day limit can include failed requests)
 postpone_LLM_subject_end = '[L]' # case-insensitive, must occur at end of Subject in a postponed message for LLM to 'see' it, or of authenticated message to be postponed to next day for LLM to see (latter assumes postponed_foldercheck is True either here or on another instance)
 postpone_LLM_subject_keep_end = '[LK]' # as postpone_LLM_subject_end but does not delete original message after merging its text into the LLM thread
 postpone_LLM_info_about_user = "(not filled in)" # you can also make this a dictionary: {"":"message to always provide", "keyword1": "context-specific message to add when keyword1 is in input (may overmatch)", etc}
@@ -744,7 +746,7 @@ def run_spamprobe(action,message):
   if spamprobe_remove_images:
       msg = message_from_bytes(message)
       if delete_images(msg):
-          message=myAsString(msg)
+          message=asStringFixCRLF(msg)
   if type("")==type(u""): return run((spamprobe_command+" "+action).split(),input=message,stdout=PIPE,stderr=PIPE,check=True).stdout
   cIn, cOut = os.popen2(spamprobe_command+" "+action)
   cIn.write(message); cIn.close()
@@ -772,22 +774,16 @@ def process_header_rules(header):
         return rename_folder(box)
   return False
 
-def myAsString(msg):
+def asStringFixCRLF(msg):
     if type("")==type(u""): message = msg.as_bytes()
     else: message = msg.as_string()
-    if not b"\r" in message: message=message.replace(b"\n",b"\r\n") # in case it came in from Maildir and the library didn't add the CRs back in
-    if not b"\r\n\r\n" in message or (b"\n\n" in message and message.index(b"\n\n")<message.index(b"\r\n\r\n")):
-        # oops, broken library?
-        message=message.replace(b"\n\n",b"\r\n\r\n",1)
-        a,b = message.split(b"\r\n\r\n",1)
-        message = re.sub(b'\r*\n',b'\r\n',a)+b"\r\n\r\n"+b
+    message = re.sub(b'\r?\n',b'\r\n',message) # in case we quopri-encoded it or read it from Maildir: IMAP server may need \r (e.g. Outlook)
     # Bug in python2.7/email/header.py: CRLF + whitespace sometimes added by _split_ascii after semicolons or commas, but if this occurs inside quoted-printable strings it'll break the display in some versions of alpine & mutt (RFC 2822 says CRLF + whitespace is interpreted as whitespace, and that's not allowed inside ?=..?= sections)
-    a,b = message.split(b"\r\n\r\n",1)
-    message = re.sub(header_charset_regex,lambda x:re.sub(br"\s_",b"_",re.sub(b"\r\n\\s",b"",x.group())),a,flags=re.DOTALL)+b"\r\n\r\n"+b
-    return message
+    head,body = message.split(b"\r\n\r\n",1)
+    return re.sub(header_charset_regex,lambda x:re.sub(br"\s_",b"_",re.sub(b"\r\n\\s",b"",x.group())),head,flags=re.DOTALL)+b"\r\n\r\n"+body
 def headers(msg):
     # some Python libraries buggy, so do it ourselves
-    return set(l.split(None,1)[0][:-1] for l in myAsString(msg).split(b"\r\n\r\n",1)[0].split(b"\n") if l and l[:1].strip())
+    return set(l.split(None,1)[0][:-1] for l in asStringFixCRLF(msg).split(b"\r\n\r\n",1)[0].split(b"\n") if l and l[:1].strip())
 
 imapfix_name = sys.argv[0]
 if os.sep in imapfix_name: imapfix_name=imapfix_name[imapfix_name.rindex(os.sep)+1:]
@@ -953,6 +949,8 @@ def process_imap_inbox():
     else: check_ok(select()) # the inbox
     imapMsgid = None ; newMail = False
     for msgID,flags,message in yield_all_messages():
+        # Uncomment this if you need to prove it's not imapfix causing Sympa + Outlook corruption (emailcompat32crlf-like issue?) :
+        # open("raw_debug_"+str(time.time())+"_"+S(msgID)+".eml","wb").write(message)
         if not is_additional and leave_note_in_inbox and imap==saveImap and isImapfixNote(message):
             if imapMsgid: # somehow ended up with 2, delete one
                 imap.store(imapMsgid, '+FLAGS', '\\Deleted')
@@ -1022,7 +1020,7 @@ def handleMsg(msg,message=None,is_additional=True,flags=None,is_maildir=False):
         changed = rewrite_importance(msg) or changed
         changed = rewrite_return_path(msg) or changed
         if max_size_of_first_part and size_of_first_part(msg) > max_size_of_first_part: msg,changed = turn_into_attachment(msg),True
-        if changed or not message: message = myAsString(msg)
+        if changed or not message: message = asStringFixCRLF(msg)
         changed0 = changed # for change_message_id
         if box==False: # authenticates didn't decide a box
             header = message[:message.find(b"\r\n\r\n")]
@@ -1047,7 +1045,7 @@ def handleMsg(msg,message=None,is_additional=True,flags=None,is_maildir=False):
             return ("leave","as-is"),None,None,None,None
         if headers_to_delete and delete_headers(msg):
             changed0 = changed = True # for change_message_id
-            added = True # so myAsString happens
+            added = True # so asStringFixCRLF happens
         else: added = False
         if use_tnef: added = add_tnef(msg) or added
         if use_msgconvert: added = add_eml(msg) or added
@@ -1055,7 +1053,7 @@ def handleMsg(msg,message=None,is_additional=True,flags=None,is_maildir=False):
         if office_convert: added = add_office(msg) or added
         if pdf_convert: added = add_pdf(msg) or added
         changed = added or changed # don't need to alter changed0 here, since if the only change is adding parts then change_message_id does not need to take effect (at least, not with Gmail January 2022)
-        if added: message = myAsString(msg)
+        if added: message = asStringFixCRLF(msg)
     return box,message,changed,changed0,seenFlag
 
 def process_maildir_inbox():
@@ -1169,7 +1167,7 @@ def archive(foldername, mboxpath, age, spamprobe_action):
         def generator():
             for m in maildir.iteritems():
                 k,v = m
-                yield k,v.get_flags(),myAsString(v)
+                yield k,v.get_flags(),asStringFixCRLF(v)
         toDel = []
     else:
         make_sure_logged_in() ; debug(toDbg)
@@ -1184,7 +1182,7 @@ def archive(foldername, mboxpath, age, spamprobe_action):
         if type(message)==type(b''):
             msg = message_from_bytes(message)
         else: # maildir returns it as a Message etc
-            msg,message = message,myAsString(message)
+            msg,message = message,asStringFixCRLF(message)
         try: t = email.utils.mktime_tz(email.utils.parsedate_tz(msg['Date']))
         except: t = time.time() # undated message or invalid date (sometimes happens in spam for example)
         if t >= time.time() - age: continue
@@ -1299,7 +1297,7 @@ def nightly_train(foldername, spamprobe_action):
         for msgID,msg in maildir.iteritems():
             try: t = email.utils.mktime_tz(email.utils.parsedate_tz(msg['Date']))
             except: t = 0
-            if t >= timeYesterday: run_spamprobe(spamprobe_action, myAsString(msg)) # TODO: combine multiple messages first?
+            if t >= timeYesterday: run_spamprobe(spamprobe_action, asStringFixCRLF(msg)) # TODO: combine multiple messages first?
         return
     make_sure_logged_in()
     typ, data = select(foldername)
@@ -1396,7 +1394,7 @@ def do_maildirs_to_imap():
         m = get_maildir(d2)
         for k,msg in m.items():
             globalise_charsets(msg,imap_8bit)
-            save_to(to,myAsString(msg),imap_flags_from_maildir_msg(msg),False)
+            save_to(to,asStringFixCRLF(msg),imap_flags_from_maildir_msg(msg),False)
             del m[k]
         clean_empty_maildir(d2)
 def clean_empty_maildir(md):
@@ -1431,7 +1429,7 @@ def do_maildir_to_copyself():
         globalise_charsets(msg,imap_8bit)
         if copyself_delete_attachments:
             delete_attachments(msg)
-        save_to(copyself_folder_name,myAsString(msg),imap_flags_from_maildir_msg(msg),False)
+        save_to(copyself_folder_name,asStringFixCRLF(msg),imap_flags_from_maildir_msg(msg),False)
         del m[k]
     m.clean()
 assert not copyself_folder_name == ('maildir', maildir_to_copyself), "this can lead to loops"
@@ -1454,7 +1452,7 @@ def do_copyself_to_copyself():
             charsets_changed = globalise_charsets(msg,imap_8bit)
             if copyself_delete_attachments:
                 delete_attachments(msg) # apparently deleting an attachment does not affect mayNeedNewMsgID, at least Gmail Jan 2022: use only charsets_changed for that
-            save_to(copyself_folder_name,myAsString(msg),"\\Seen",charsets_changed) # can't use copy_to even if msg hasn't changed, because we can't get copy_to to set the Seen flag on the copy (unless an IMAP extension that can help us do that is installed)
+            save_to(copyself_folder_name,asStringFixCRLF(msg),"\\Seen",charsets_changed) # can't use copy_to even if msg hasn't changed, because we can't get copy_to to set the Seen flag on the copy (unless an IMAP extension that can help us do that is installed)
             imap.store(msgID, '+FLAGS', '\\Deleted')
         if said: check_ok(imap.expunge())
 
@@ -1659,7 +1657,7 @@ def quopri_to_u8_8bitOnly(s): # used by imap_8bit and archive_8bit (off by defau
         for start,end in avoid: # TODO: improve efficiency when dealing with a very large archive with many headers?
             if start <= m.start() < end: return m.group()
         return quopri.decodestring(m.group())
-    return re.sub(br"(=(([C][2-9A-F]|[D][0-9A-F])|E0=[AB][0-9A-F]|(E[1-9A-CEF]|F0=[9AB][0-9A-F]|F4=8[0-F])(=\r?\n)?=[89AB][0-9A-F]|ED=[89][0-9A-F]|F[1-3]=[89AB][0-9A-F]=[89AB][0-9A-F])(=\r?\n)?=[89AB][0-9A-F])+",maybeDecode,s) # decodes only 8-bit utf-8 characters from the quoted-printable string, leaving alone any 7-bit characters that are encoded as quoted-printable ("^From" etc)
+    return re.sub(br"(="+br"([CD][2-9A-F]|D[01]|E0=[AB][0-9A-F]|(E[1-9A-CEF]|F0=[9AB][0-9A-F]|F4=8[0-F])=[89AB][0-9A-F]|ED=[89][0-9A-F]|F[1-3]=[89AB][0-9A-F]=[89AB][0-9A-F])=[89AB][0-9A-F])+".replace(b'=',br'(=\r?\n)?='),maybeDecode,s) # decodes only 8-bit utf-8 characters from the quoted-printable string, leaving alone any 7-bit characters that are encoded as quoted-printable ("^From" etc)
 
 def has_rpmsg(msg):
     if msg.is_multipart(): return any(has_rpmsg(m) for m in msg.get_payload())
@@ -1912,19 +1910,23 @@ def wrapped_postponed_foldercheck(dayToCheck="today"):
         prompt0 = "\n-----\n".join(context)
         trim_prompt0 = "\n-----\n".join(re.sub(".*:\n(\n*>.*(\n|$))+\n*$","",c) for c in context) # removes quoted part if and only if user has not inserted inline replies i.e. quotes all the way to end of message assuming no signature or postpone_LLM_rm_sig_and_html_from_self is True
         del context
-        style = "Answer specific questions; help cope with overload or avoidance by guiding focus to concrete actions; gently but firmly sustain momentum. User may mention limitations but you cannot sense real-time capacity so always provide optional extra tasks that substantially move longer-term goals forward."
+        style = "Answer specific questions; help cope with overload or avoidance by guiding focus to concrete actions; gently but firmly sustain momentum. User may mention limitations but you cannot sense real-time capacity so always provide optional extra tasks that substantially move longer-term goals forward. If none immediately doable, say to check notes and inbox for dropped items."
         prompt = "Your name is "+llmName+time.strftime(". You are assisting a user of ImapFix, a free+libre server tool to organise IMAP inboxes. You run overnight only. You look at messages the user left for you, and leave a morning check-in, delivered as voice so keep it speech-friendly. Please generate the check-in for %A %d %B. ")+style+" You can ask user to reply to your check-in with progress: you'll see any reply tomorrow night.\n"
-        if postpone_LLM_context_management: prompt += "Context management: Please periodically compact the email thread by including one or more notes to yourself anywhere in the output in <note>text here</note> format.  Notes are omitted from voice output, instead added to your next input via the thread.  You can capture pending tasks, completion dates, plan when next to bring up less frequent items or anything else appropriate.  When you write new notes, the system automatically clears (1) any previous \"LLM's own notes\" section and (2) quoted sections from the thread to compact to last interaction only, so ensure you capture anything you still want to keep from both of these in any new notes you write.  This arrangement lets you track long-term goals without needing to infer from a long thread. Be alert to should-do sentiments in messages or user information that lack concrete schedule, and ongoing items in LLM's own notes accidentally recorded without next check-in date; add next date. Old completed items no longer mentioned in the thread are safe to drop.\n"
+        if postpone_LLM_context_management: prompt += "Context management: Please periodically compact the email thread by including one or more notes to yourself anywhere in the output in <note>text here</note> format.  Notes are omitted from voice output, instead added to your next input via the thread.  You can capture pending tasks, plan how frequently to mention them and when next reminder is due, or anything else appropriate.  (Reminder frequencies in your notes are a provisional plan which may not be optimal, so do not mention these in the voice output; adjust internally as needed.)  When you write new notes, the system automatically clears (1) any previous \"LLM's own notes\" section and (2) quoted sections from the thread to compact to last interaction only, so ensure you capture anything you still want to keep from both of these in any new notes you write. This arrangement lets you track long-term goals without needing to infer from a long thread. Be alert to should-do sentiments in messages or user information that lack concrete schedule, and ongoing items in LLM's own notes accidentally recorded without next check-in date; add next date. But do this only for items the user is free to schedule; don't try to predict the next date of external commitments like meetings if user hasn't explicitly said. Do not record completed items: you get one day's output back even after compaction, so you do not need to keep notes for a debrief: save space for more important long-term tracking. Drop any completed item accidentally recorded in LLM's notes.\n"
         prompt += "Info about user: "+(" / ".join(v for k,v in postpone_LLM_info_about_user.items() if k.lower() in trim_prompt0.lower()) if type(postpone_LLM_info_about_user)==dict else postpone_LLM_info_about_user)+("\nNormal schedule for today: " if extra else "")+extra+"\n\n"+prompt0
-        debug("Calling LLM")
-        error = False
+        error = False ; modelNo = 0
         for attempt in range(postpone_LLM_retries,-1,-1):
+          if type(postpone_LLM_model)==list: # round-robin
+            modelToUse = postpone_LLM_model[modelNo]
+            modelNo = (modelNo+1) % len(postpone_LLM_model)
+          else: modelToUse = postpone_LLM_model
+          debug("Calling LLM ",modelToUse)
           try:
-            response = litellm.completion(model=postpone_LLM_model,messages=[{"role":"user","content":prompt}],api_key=postpone_LLM_API_key).choices[0].message.content.strip()
+            response = litellm.completion(model=modelToUse,reasoning_effort=postpone_LLM_reasoning_effort,messages=[{"role":"user","content":prompt}],api_key=postpone_LLM_API_key).choices[0].message.content.strip()
             break
           except: # (will use exc_info for compatibility across Python versions)
             if attempt:
-              debug("LLM error (%d retries left, sleeping)" % attempt)
+              debug("LLM error ",repr(sys.exc_info()[0]),(" (%d retries left, sleeping)" % attempt))
               time.sleep(postpone_LLM_retryDelay)
             else: response,error = "LLM unavailable: "+repr(sys.exc_info()[1]), True
         if postpone_LLM_context_management:
@@ -1958,8 +1960,8 @@ def wrapped_postponed_foldercheck(dayToCheck="today"):
           except:
             if attempt: debug("LLM voice error (%d retries left, sleeping)" % attempt),time.sleep(postpone_LLM_retryDelay)
             else: debug("LLM voice error after all retries, giving up: "+repr(sys.exc_info()[1]))
-        debug("Saving LLM response")
-        if postpone_LLM_context_cc_file: open(postpone_LLM_context_cc_file,"w").write("# "+llmName+" context dump\n"+llmName+" is an LLM running on "+postpone_LLM_model+" with prompts to assist a user of ImapFix, a free+libre server tool to organise IMAP inboxes. "+llmName+" runs overnight only, examining any messages the user left for it, and leaves a morning check-in to be delivered as voice"+(" (currently set to "+postpone_LLM_voice_model+" "+postpone_LLM_voice+(" with performance instructions "+postpone_LLM_voice_instructions if postpone_LLM_voice_instructions else "")+")" if postpone_LLM_voice else "")+". "+llmName+" is told it can ask user to reply to its check-ins with progress (so \"accountability\" can help with the psychology) and will see any reply the following night; context is kept in the email thread (quote-reply assumed). "+llmName+time.strftime(" was last run for %A %d %B.\n## Style specificed in system prompt\n")+style+"\n## Info about user\n"+("\n\n".join(v for k,v in postpone_LLM_info_about_user.items() if k.lower() in trim_prompt0.lower()) if type(postpone_LLM_info_about_user)==dict else postpone_LLM_info_about_user)+("\n## Normal schedule for today\n" if extra else "")+extra+"\n## Messages and notes that were accumulated for attention today\n"+prompt0+"\n## Today's "+llmName+" response\n"+response+("\n## Latest version of "+llmName+" private notes\n(These notes cause the email thread to be compacted)\n"+"\n".join(notes) if notes else "")+"\n## Suggested use of this file\nThis file is produced in case the user wants to discuss their current status with a non-"+llmName+" LLM during the day.  Unlike "+llmName+", you can interact with the user in real time, checking their current situation and not suggesting escalations or drastic changes until you've checked if small adjustments work, helping them break tasks into smaller steps if needed.\n\nEnd of "+llmName+" context dump.  Reminder: you are not "+llmName+".\n")
+        debug("Saving LLM response"+(" (error)" if error else ""))
+        if postpone_LLM_context_cc_file: open(postpone_LLM_context_cc_file,"w").write("# "+llmName+" context dump\n"+llmName+" is an LLM running on "+modelToUse+" with prompts to assist a user of ImapFix, a free+libre server tool to organise IMAP inboxes. "+llmName+" runs overnight only, examining any messages the user left for it, and leaves a morning check-in to be delivered as voice"+(" (currently set to "+postpone_LLM_voice_model+" "+postpone_LLM_voice+(" with performance instructions "+postpone_LLM_voice_instructions if postpone_LLM_voice_instructions else "")+")" if postpone_LLM_voice else "")+". "+llmName+" is told it can ask user to reply to its check-ins with progress (so \"accountability\" can help with the psychology) and will see any reply the following night; context is kept in the email thread (quote-reply assumed). "+llmName+time.strftime(" was last run for %A %d %B.\n## Style specificed in system prompt\n")+style+"\n## Info about user\n"+("\n\n".join(v for k,v in postpone_LLM_info_about_user.items() if k.lower() in trim_prompt0.lower()) if type(postpone_LLM_info_about_user)==dict else postpone_LLM_info_about_user)+("\n## Normal schedule for today\n" if extra else "")+extra+"\n## Messages and notes that were accumulated for attention today\n"+prompt0+"\n## Today's "+llmName+" response\n"+response+("\n## Latest version of "+llmName+" private notes\n(These notes cause the email thread to be compacted)\n"+"\n".join(notes) if notes else "")+"\n## Suggested use of this file\nThis file is produced in case the user wants to discuss their current status with a non-"+llmName+" LLM during the day.  Unlike "+llmName+", you can interact with the user in real time, checking their current situation and not suggesting escalations or drastic changes until you've checked if small adjustments work, helping them break tasks into smaller steps if needed.\n\nEnd of "+llmName+" context dump.  Reminder: you are not "+llmName+".\n")
         msg = email.mime.multipart.MIMEMultipart()
         user,domain = S(smtp_fromAddr).split("@")
         msg["From"]="LLM "+llmName+" <"+user+"@"+domain+">" # must be replyable so use an external from address
@@ -1976,7 +1978,7 @@ def wrapped_postponed_foldercheck(dayToCheck="today"):
         msg.attach(email.mime.text.MIMEText(response,"plain","utf-8"))
         if aMsg: msg.attach(aMsg)
         globalise_charsets(msg)
-        save_to(filtered_inbox,myAsString(msg))
+        save_to(filtered_inbox,asStringFixCRLF(msg))
         if postpone_LLM_context_fallback:
             msg = email.mime.multipart.MIMEMultipart()
             msg["From"]=llmName+" fallback, "+from_line # also in LLM_check
@@ -1986,7 +1988,7 @@ def wrapped_postponed_foldercheck(dayToCheck="today"):
             msg.attach(email.mime.text.MIMEText(response,"plain","utf-8"))
             globalise_charsets(msg)
             tomorrow=time.strftime('%Y-%m-%d',time.localtime(time.time()+24*3600))
-            save_to(('maildir',postponed_maildir+os.sep+tomorrow) if postponed_maildir else tomorrow,myAsString(msg))
+            save_to(('maildir',postponed_maildir+os.sep+tomorrow) if postponed_maildir else tomorrow,asStringFixCRLF(msg))
 
 def do_postponed_foldercheck(dayToCheck="today"):
     today = isoToday()
@@ -2031,7 +2033,7 @@ def do_postponed_foldercheck(dayToCheck="today"):
                 if LLM_check(msg):
                     if not said:
                         debug("Moving messages from maildir ",postponed_maildir+os.sep+dayToCheck," to ",filtered_inbox) ; said = True
-                    save_to(filtered_inbox,myAsString(msg),mayNeedNewMsgID=False)
+                    save_to(filtered_inbox,asStringFixCRLF(msg),mayNeedNewMsgID=False)
                 elif not saidL:
                     debug("LLM context loading from maildir ",postponed_maildir+os.sep+dayToCheck) ; saidL=True
                 toDel.append(msgID)
@@ -2046,7 +2048,7 @@ def do_postponed_foldercheck(dayToCheck="today"):
         if LLM_check(msg):
             if not said:
                 debug("Moving messages from ",folder," to ",filtered_inbox) ; said = True
-            save_to(filtered_inbox,myAsString(msg))
+            save_to(filtered_inbox,asStringFixCRLF(msg))
         elif not saidL:
             debug("LLM context loading from ",folder) ; saidL=True
         imap.store(msgID, '+FLAGS', '\\Deleted')
@@ -2355,7 +2357,7 @@ def do_upload(data,theDate,fname,subj_prefix=""):
     message["From"] = from_line
     message["Subject"] = subj_prefix+S(fname)
     message["Date"] = email.utils.formatdate(theDate,localtime=True)
-    return save_to(filtered_inbox,myAsString(message))
+    return save_to(filtered_inbox,asStringFixCRLF(message))
 
 def do_cgi():
     import cgi, cgitb; cgitb.enable() ; fs=cgi.FieldStorage()
@@ -2507,7 +2509,7 @@ def do_imap_to_maildirs():
                 m = mailbox.Maildir(imap_to_maildirs+os.sep+foldr,None)
             msg = message_from_bytes(message)
             globalise_charsets(msg,imap_8bit)
-            msg = myAsString(msg)
+            msg = asStringFixCRLF(msg)
             if re.search("(?i)Content-Transfer-Encoding: quoted-printable",msg): msg = quopri_to_u8_8bitOnly(msg)
             msg = mailbox.MaildirMessage(message_from_bytes(msg.replace("\r\n","\n")))
             msg.set_flags(maildir_flags_from_imap(flags))
@@ -2527,7 +2529,7 @@ def do_maildir_dedot():
             m = get_maildir(maildir_dedot+os.sep+poss)
             for k,msg in m.items():
                 globalise_charsets(msg,imap_8bit)
-                save_to(('maildir',maildir_dedot+os.sep+poss[1:]),myAsString(msg),imap_flags_from_maildir_msg(msg),False)
+                save_to(('maildir',maildir_dedot+os.sep+poss[1:]),asStringFixCRLF(msg),imap_flags_from_maildir_msg(msg),False)
                 del m[k]
             clean_empty_maildir(maildir_dedot+os.sep+poss)
     
@@ -2712,14 +2714,14 @@ def send_mail(to_u8,subject_u8,txt,attachment_filenames=[],copyself=True,ttype="
                         debug(ret[1]) ; raise Exception(repr(ret))
         else: s.login(smtp_user, smtp_password)
     debug("Doing sendmail")
-    ret = s.sendmail(smtp_fromAddr,to_u8,myAsString(msg))
+    ret = s.sendmail(smtp_fromAddr,to_u8,asStringFixCRLF(msg))
     assert len(ret)==0, "Some (but not all) recipients were refused: "+repr(ret)
     s.quit()
     if smtp_delay: callSMTP_time = time.time()+smtp_delay
     if copyself and smtp_fcc_Copyself:
         if copyself_delete_attachments:
             delete_attachments(msg)
-        save_to(copyself_folder_name,myAsString(msg),"\\Seen")
+        save_to(copyself_folder_name,asStringFixCRLF(msg),"\\Seen")
 try: imapfix_config.send_mail = send_mail
 except: pass # --help, --version
 
