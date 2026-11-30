@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # (works on either Python 2 or Python 3)
 
-"ImapFix v3.018 (c) 2013-26 Silas S. Brown.  License: Apache 2"
+"ImapFix v3.019 (c) 2013-26 Silas S. Brown.  License: Apache 2"
 
 # Put your configuration into imapfix_config.py,
 # overriding these options:
@@ -288,6 +288,7 @@ postpone_LLM_subject_end = '[L]' # case-insensitive, must occur at end of Subjec
 postpone_LLM_subject_keep_end = '[LK]' # as postpone_LLM_subject_end but does not delete original message after merging its text into the LLM thread
 postpone_LLM_info_about_user = "(not filled in)" # you can also make this a dictionary: {"":"message to always provide", "keyword1": "context-specific message to add when keyword1 is in input (may overmatch)", etc}
 def postpone_LLM_day2extra(): return [""]*7 # ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"], add extra sentences about your normal schedule on each day of the week; function so can vary with week number if needed
+def postpone_LLM_extra(): return "" # add extra sentences about schedule that doesn't depend on weekday (function so can vary with any part of time.localtime)
 postpone_LLM_reply_via_plus_addr = True # set to False if your SMTP cannot support 'plus addressing' i.e. user+1@domain
 postpone_LLM_rm_sig_and_html_from_self = True
 postpone_LLM_context_management = True # try False if a smaller model struggles with it
@@ -1903,6 +1904,8 @@ def wrapped_postponed_foldercheck(dayToCheck="today"):
     global context ; context = []
     do_postponed_foldercheck(dayToCheck) # may recurse
     extra = postpone_LLM_day2extra()[time.localtime()[6]]
+    extra2 = postpone_LLM_extra()
+    if extra2: extra = (extra+"\n" if extra else "")+extra2
     if context or dayToCheck=="today" and extra: # need to call the LLM
         context.sort(key=lambda c:len(c))
         contextNoFallback = [c for c in context if not c.lstrip().startswith("From: fallback context")]
@@ -1913,7 +1916,7 @@ def wrapped_postponed_foldercheck(dayToCheck="today"):
         style = "Answer specific questions; help cope with overload or avoidance by guiding focus to concrete actions; gently but firmly sustain momentum. User may mention limitations but you cannot sense real-time capacity so always provide optional extra tasks that substantially move longer-term goals forward. If none immediately doable, say to check notes and inbox for dropped items."
         prompt = "Your name is "+llmName+time.strftime(". You are assisting a user of ImapFix, a free+libre server tool to organise IMAP inboxes. You run overnight only. You look at messages the user left for you, and leave a morning check-in, delivered as voice so keep it speech-friendly. Please generate the check-in for %A %d %B. ")+style+" You can ask user to reply to your check-in with progress: you'll see any reply tomorrow night.\n"
         if postpone_LLM_context_management: prompt += "Context management: Please periodically compact the email thread by including one or more notes to yourself anywhere in the output in <note>text here</note> format.  Notes are omitted from voice output, instead added to your next input via the thread.  You can capture pending tasks, plan how frequently to mention them and when next reminder is due, or anything else appropriate.  (Reminder frequencies in your notes are a provisional plan which may not be optimal, so do not mention these in the voice output; adjust internally as needed.)  When you write new notes, the system automatically clears (1) any previous \"LLM's own notes\" section and (2) quoted sections from the thread to compact to last interaction only, so ensure you capture anything you still want to keep from both of these in any new notes you write. This arrangement lets you track long-term goals without needing to infer from a long thread. Be alert to should-do sentiments in messages or user information that lack concrete schedule, and ongoing items in LLM's own notes accidentally recorded without next check-in date; add next date. But do this only for items the user is free to schedule; don't try to predict the next date of external commitments like meetings if user hasn't explicitly said. Do not record completed items: you get one day's output back even after compaction, so you do not need to keep notes for a debrief: save space for more important long-term tracking. Drop any completed item accidentally recorded in LLM's notes.\n"
-        prompt += "Info about user: "+(" / ".join(v for k,v in postpone_LLM_info_about_user.items() if k.lower() in trim_prompt0.lower()) if type(postpone_LLM_info_about_user)==dict else postpone_LLM_info_about_user)+("\nNormal schedule for today: " if extra else "")+extra+"\n\n"+prompt0
+        prompt += "Info about user: "+(" / ".join(v for k,v in postpone_LLM_info_about_user.items() if k.lower() in trim_prompt0.lower()) if type(postpone_LLM_info_about_user)==dict else postpone_LLM_info_about_user)+("\nScheduled for today: " if extra else "")+extra+"\n\n"+prompt0
         error = False ; modelNo = 0
         for attempt in range(postpone_LLM_retries,-1,-1):
           if type(postpone_LLM_model)==list: # round-robin
