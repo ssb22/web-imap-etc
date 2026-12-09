@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # (works on either Python 2 or Python 3)
 
-"ImapFix v3.019 (c) 2013-26 Silas S. Brown.  License: Apache 2"
+"ImapFix v3.02 (c) 2013-26 Silas S. Brown.  License: Apache 2"
 
 # Put your configuration into imapfix_config.py,
 # overriding these options:
@@ -280,8 +280,8 @@ postpone_LLM_model = ["gemini/gemini-4-hydrogen","gemini/gemini-3.8-flash","gemi
 postpone_LLM_API_key = None # or "key", obtain one from your provider
 postpone_LLM_reasoning_effort = "medium"
 postpone_LLM_voice = "Sulafat" # for MP3 attachment (empty=omit)
-postpone_LLM_voice_instructions = "[Accent: a Chinese speaker with good command of English; tone: warm and encouraging]" # or "" (gemini-2.5-flash-preview-tts defaults to American; "British RP" gets old-style Pathe newsreader, "Standard Southern British English" mixes it with Cockney as if trained on Only Fools And Horses episodes, "West Midlands / Coventry" not like eSpeak but an obvious caricature that also transposes letters in abbreviations, "light German" still a bit caricatured, etc)
-postpone_LLM_voice_model = "gemini/gemini-2.5-flash-preview-tts" # or "openai/tts-1" etc if you've paid; check voice setting when changing
+postpone_LLM_voice_instructions = "[Accent: a Chinese speaker with good command of English; tone: warm and encouraging]" # or "" (gemini-2.5-flash-preview-tts defaults to American; "British RP" gets old-style Pathe newsreader, "Standard Southern British English" mixes it with Cockney as if trained on Only Fools And Horses episodes, "West Midlands / Coventry" not like eSpeak but an obvious caricature that also transposes letters in abbreviations, "light German" still a bit caricatured, etc.  This instruction works OK in gemini-2.5-flash-preview-tts and gemini-3.8-flash-tts but drops more consonants in gemini-3.1-flash-tts-preview.)
+postpone_LLM_voice_model = "gemini/gemini-2.5-flash-preview-tts" # or "openai/tts-1" etc if you've paid; check voice setting when changing.  gemini-3.8-flash-tts may be less likely to skip paragraphs (see compensatory code below) but can include trailing static on longer outputs.  gemini-3.1-flash-tts-preview might be a good compromise but need to change the default postpone_LLM_voice_instructions if using it.
 postpone_LLM_API_voice_key = None # leave at None = same as other API key
 postpone_LLM_retries,postpone_LLM_retryDelay = 20,60 # (NB Gemini free tier's per-model 20 requests/day limit can include failed requests)
 postpone_LLM_subject_end = '[L]' # case-insensitive, must occur at end of Subject in a postponed message for LLM to 'see' it, or of authenticated message to be postponed to next day for LLM to see (latter assumes postponed_foldercheck is True either here or on another instance)
@@ -1915,7 +1915,7 @@ def wrapped_postponed_foldercheck(dayToCheck="today"):
         del context
         style = "Answer specific questions; help cope with overload or avoidance by guiding focus to concrete actions; gently but firmly sustain momentum. User may mention limitations but you cannot sense real-time capacity so always provide optional extra tasks that substantially move longer-term goals forward. If none immediately doable, say to check notes and inbox for dropped items."
         prompt = "Your name is "+llmName+time.strftime(". You are assisting a user of ImapFix, a free+libre server tool to organise IMAP inboxes. You run overnight only. You look at messages the user left for you, and leave a morning check-in, delivered as voice so keep it speech-friendly. Please generate the check-in for %A %d %B. ")+style+" You can ask user to reply to your check-in with progress: you'll see any reply tomorrow night.\n"
-        if postpone_LLM_context_management: prompt += "Context management: Please periodically compact the email thread by including one or more notes to yourself anywhere in the output in <note>text here</note> format.  Notes are omitted from voice output, instead added to your next input via the thread.  You can capture pending tasks, plan how frequently to mention them and when next reminder is due, or anything else appropriate.  (Reminder frequencies in your notes are a provisional plan which may not be optimal, so do not mention these in the voice output; adjust internally as needed.)  When you write new notes, the system automatically clears (1) any previous \"LLM's own notes\" section and (2) quoted sections from the thread to compact to last interaction only, so ensure you capture anything you still want to keep from both of these in any new notes you write. This arrangement lets you track long-term goals without needing to infer from a long thread. Be alert to should-do sentiments in messages or user information that lack concrete schedule, and ongoing items in LLM's own notes accidentally recorded without next check-in date; add next date. But do this only for items the user is free to schedule; don't try to predict the next date of external commitments like meetings if user hasn't explicitly said. Do not record completed items: you get one day's output back even after compaction, so you do not need to keep notes for a debrief: save space for more important long-term tracking. Drop any completed item accidentally recorded in LLM's notes.\n"
+        if postpone_LLM_context_management: prompt += "Context management: Please periodically compact the email thread by including one or more notes to yourself anywhere in the output in <note>text here</note> format.  Notes are omitted from voice output, instead added to your next input via the thread.  You can capture pending tasks, plan how frequently to mention them and when next reminder is due, or anything else appropriate.  (Reminder frequencies in your notes are a provisional plan which may not be optimal, so do not mention these in the voice output; adjust internally as needed.)  When you write new notes, the system automatically clears (1) any previous \"LLM's own notes\" section and (2) quoted sections from the thread to compact to last interaction only, so ensure you capture anything you still want to keep from both of these in any new notes you write. This arrangement lets you track long-term goals without needing to infer from a long thread. Be alert to should-do sentiments in messages or user information that lack concrete schedule, and ongoing items in LLM's own notes accidentally recorded without next check date *and* subsequent reminder frequency: add these. But only for items the user is free to schedule; don't try to predict the next date of external commitments like meetings if user hasn't explicitly said. Do not record completed items: you get one day's output back even after compaction, so you do not need to keep notes for a debrief: save space for more important long-term tracking. Drop any completed item accidentally recorded in LLM's notes.\n"
         prompt += "Info about user: "+(" / ".join(v for k,v in postpone_LLM_info_about_user.items() if k.lower() in trim_prompt0.lower()) if type(postpone_LLM_info_about_user)==dict else postpone_LLM_info_about_user)+("\nScheduled for today: " if extra else "")+extra+"\n\n"+prompt0
         error = False ; modelNo = 0
         for attempt in range(postpone_LLM_retries,-1,-1):
@@ -1950,7 +1950,10 @@ def wrapped_postponed_foldercheck(dayToCheck="today"):
                   enc.set_vbr(4),enc.set_vbr_quality(9)
                   enc.set_channels(1)
                   enc.set_in_sample_rate(24000)
-                  aBytes = enc.encode(miniaudio.decode(aBytes,nchannels=1,sample_rate=24000).samples.tobytes())+enc.flush()
+                  aBytes = miniaudio.decode(aBytes,nchannels=1,sample_rate=24000).samples.tobytes()
+                  if len(response.split())>30 and len(response.split())*60/(len(aBytes)/(24000*2)) > 230: # (observed >270 in one skip)
+                      debug("Output seems too short: failing this attempt") ; raise Exception("Output seems too short") # Autoregressive TTS like gemini-2.5-flash-preview-tts has been known to occasionally skip paragraphs, so add a basic conservative length check for languages that use space-separated words
+                  aBytes = enc.encode(aBytes)+enc.flush()
                   aMsg=email.mime.audio.MIMEAudio(aBytes,_subtype="mp3");aMsg['Content-Disposition']='attachment; filename=check-in.mp3'
               elif aBytes.startswith(b"RIFF"):
                   debug("No lameenc/miniaudio packages: skipping MP3 conversion")
@@ -2024,7 +2027,7 @@ def do_postponed_foldercheck(dayToCheck="today"):
             if doStrip: body=body.split("\n-- \n")[0]
             if voiceUplUrl and (isSelf or isFallback): body=body.replace(voiceUplUrl,"",1) # save putting that in token stream + it might contain credentials
             if isFallback: body=re.sub(r"\[Fallback context[^]]*\]","User has forgotten to reply to this previous "+llmName+" message:",body,count=1,flags=re.DOTALL)
-            context.append("\nFrom: "+("note to self" if isSelf else "fallback context" if isFallback else msg["From"])+("\nSubject: "+subject.strip() if subject.strip() and not isFallback else "")+"\n\n"+body) # Date here is useless because caller just did reDate (could swap but probably still not very useful if no original date stamp inserted)
+            context.append("\nFrom: "+("note to self" if isSelf else "fallback context" if isFallback else msg["From"])+(("\nSubject: " if body.strip() else "\n\n")+subject.strip() if subject.strip() and not isFallback else "")+"\n\n"+body) # Date here is useless because caller just did reDate (could swap but probably still not very useful if no original date stamp inserted)
         return Lkeep or not L
     if postponed_maildir:
         try: maildir = get_maildir(postponed_maildir+os.sep+dayToCheck,False) # don't create if not exist
